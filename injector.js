@@ -14,9 +14,11 @@ window.WebSocket = function(url, protocols) {
                 if (json.tag === 'GO') {
                     const type = parseInt(json.type || '0');
                     const playernum = (type & 16) ? 3 : 4; // 16ビット目が立っていれば三麻
-                    console.log('★ゲーム種別:', playernum + '人打ち', 'type:', type);
+                    // 0x00:一般 0x80:上級 0x20:特上 0xA0:鳳凰
+                    const level = ((type & 0x20) ? 2 : 0) + ((type & 0x80) ? 1 : 0);
+                    console.log('★ゲーム種別:', playernum + '人打ち', 'type:', type, '卓レベル:', level);
                     window.dispatchEvent(new CustomEvent('tenhou-gametype', {
-                        detail: { playernum: playernum }
+                        detail: { playernum: playernum, level: level }
                     }));
                 }
 

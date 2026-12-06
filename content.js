@@ -116,30 +116,43 @@ function findItemInfo(key) {
 
 // ========== ゲーム種別/プレイヤー取得 ==========
 let currentPlayerNum = 4;
+let currentLevel = 0; // 0:一般 1:上級 2:特上 3:鳳凰
 
 window.addEventListener('tenhou-gametype', function(e) {
     currentPlayerNum = e.detail.playernum;
+    if (typeof e.detail.level === 'number') currentLevel = e.detail.level;
 });
 
+function decodeName(n) {
+    if (!n) return null;
+    try { return decodeURIComponent(n); } catch (e) { return n; }
+}
+
 window.addEventListener('tenhou-players', function(e) {
+    const { n0, n1, n2, n3 } = e.detail || {};
+
+    // 再接続時の UN は1人分だけなので無視する
+    if (!n0) return;
+
     removeAllHUD();
 
-    const { n0, n1, n2, n3 } = e.detail;
-    const players = [n0, n1, n2, n3]
-        .map(n => n ? decodeURIComponent(n) : null);
+    // n3 が無ければ三麻。GO が取れなかった場合の保険。
+    currentPlayerNum = n3 ? 4 : 3;
 
-    console.log('★プレイヤー:', players);
+    const players = [n0, n1, n2, n3].map(decodeName);
+
+    console.log('★プレイヤー:', players, '人数:', currentPlayerNum, '卓レベル:', currentLevel);
 
     players.forEach((name, i) => {
         if (name && name !== 'COM') {
             chrome.runtime.sendMessage(
                 { type: 'FETCH_STATS', playerId: name },
                 response => {
-                    if (response && response.success) {
-                        showHUD(i, name, response.data, response.scale);
-                    } else {
-                        showHUDError(i, name);
+                    if (response && response.success && showHUD(i, name, response.data, response.scale)) {
+                        return;
                     }
+                    // 鳳凰卓データが無い場合は基本成績（順位系）にフォールバック
+                    requestBasic(i, name);
                 }
             );
         }
@@ -167,21 +180,47 @@ const hudDataCache = {};
 
 function showHUD(seat, name, data, scale) {
     const statsKey = currentPlayerNum === 3 ? 's3' : 's4';
-    const stats = data[statsKey];
+    const stats = data ? data[statsKey] : null;
     const avg = scale ? scale[statsKey] : null;
 
     if (!stats || !stats.agariC) {
-        showHUDError(seat, name);
-        return;
+        console.info('HUD: 鳳凰卓データなし', name, 'key=' + statsKey, 'response=', data);
+        return false;
     }
 
     const games = stats.totalrecord || '-';
     hudDataCache[seat] = { name, stats, avg, games };
     renderHUD(seat);
+    return true;
 }
 
-function showHUDError(seat, name) {
-    hudDataCache[seat] = { name, stats: null, avg: null, games: '-' };
+// 鳳凰卓データが無いときの基本成績（順位系）取得
+function requestBasic(seat, name) {
+    hudDataCache[seat] = { name, stats: null, avg: null, games: '-', loading: true };
+    renderHUD(seat);
+
+    chrome.runtime.sendMessage(
+        { type: 'FETCH_BASIC', playerId: name, playernum: currentPlayerNum, level: currentLevel },
+        response => {
+            if (response && response.success && response.data) {
+                showBasicHUD(seat, name, response.data);
+            } else if (response && response.success) {
+                showHUDError(seat, name, 'no-data');
+            } else {
+                console.warn('HUD: 基本成績取得失敗', name, response && response.error);
+                showHUDError(seat, name, 'fetch-error');
+            }
+        }
+    );
+}
+
+function showBasicHUD(seat, name, basic) {
+    hudDataCache[seat] = { name, stats: null, avg: null, games: basic.total, basic };
+    renderHUD(seat);
+}
+
+function showHUDError(seat, name, reason) {
+    hudDataCache[seat] = { name, stats: null, avg: null, games: '-', error: reason || 'no-data' };
     renderHUD(seat);
 }
 
@@ -479,6 +518,53 @@ function updateHUDContent(hud, seat) {
 
     const content = hud.querySelector('.hud-content');
     if (!content) return;
+
+    if (cache.loading) {
+        content.innerHTML = `
+            <div style="font-weight:bold; font-size:1.1em; margin-bottom:4px; color:#FFD700; text-align:center;">${name}</div>
+            <div style="color:#aaa; font-size:0.95em; text-align:center;">読み込み中...</div>
+        `;
+        return;
+    }
+
+    if (cache.basic) {
+        const b = cache.basic;
+        const pct = v => (v * 100).toFixed(1) + '%';
+        const rows = [
+            ['対局数', b.total],
+            ['平均順位', b.avgRank.toFixed(2)],
+            ['トップ率', pct(b.topRate)],
+            ['連対率', pct(b.rentaiRate)],
+            ['ラス率', pct(b.lastRate)],
+            ['平均pt', (b.avgScore >= 0 ? '+' : '') + b.avgScore.toFixed(1)],
+            ['段位効率', b.stableRank == null ? '-' : b.stableRank.toFixed(2)]
+        ];
+        content.innerHTML = `
+            <div style="font-weight:bold; font-size:1.1em; margin-bottom:2px; color:#FFD700; text-align:center;">${name}</div>
+            <div style="font-size:0.72em; color:#FFB; text-align:center; margin-bottom:4px;">基本成績（${b.room}）</div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:1px 8px; text-align:left; font-size:0.9em;">
+                ${rows.map(([k, v]) => `<div>${k}<br><span style="color:#8CF;">${v}</span></div>`).join('')}
+            </div>
+        `;
+        return;
+    }
+
+    if (cache.error) {
+        const messages = {
+            'no-data':     ['統計データなし', currentLevel === 3
+                                ? '鳳凰卓のデータがありません'
+                                : '上級卓以下では詳細統計がありません'],
+            'no-mode':     ['この人数のデータなし', '4人打ち/3人打ちのデータがありません'],
+            'fetch-error': ['統計の取得に失敗', 'コンソールを確認してください']
+        };
+        const [title, sub] = messages[cache.error] || messages['no-data'];
+        content.innerHTML = `
+            <div style="font-weight:bold; font-size:1.1em; margin-bottom:4px; color:#FFD700; text-align:center;">${name}</div>
+            <div style="color:#ccc; font-size:0.95em; text-align:center;">${title}</div>
+            <div style="color:#888; font-size:0.78em; text-align:center;">${sub}</div>
+        `;
+        return;
+    }
 
     const settings = getSettings();
     const selectedKeys = settings.selected;
