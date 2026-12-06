@@ -136,8 +136,12 @@ window.addEventListener('tenhou-players', function(e) {
 
     removeAllHUD();
 
-    // n3 が無ければ三麻。GO が取れなかった場合の保険。
-    currentPlayerNum = n3 ? 4 : 3;
+    // currentPlayerNum が initial value (4) の場合のみ n3 に基づいて設定、
+    // tenhou-gametype で already 決定されている場合は上書きしない。
+    // これにより、GOメッセージでの3人判定が優先され、誤って4人判定されるのを防ぐ。
+    if (currentPlayerNum === 4) {
+        currentPlayerNum = n3 ? 4 : 3;
+    }
 
     const players = [n0, n1, n2, n3].map(decodeName);
 
